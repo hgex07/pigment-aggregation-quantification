@@ -10,6 +10,8 @@
   (bg_order=0) estimado sobre el tejido de dentro del recorte, y el exterior
   transparente fuera de la medida.
 - Umbral semilla: Otsu común a TODAS las imágenes.
+- Realinea las fotos en las que el porta se movió (DESPLAZAMIENTOS) y, en esa
+  larva, mide todas las fotos en la zona común (--sin-realinear lo desactiva).
 - Repite el análisis con 24 variantes de parámetros (sensibilidad) y anota si
   la dirección de cada cambio se mantiene.
 """
@@ -18,7 +20,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
-from dataclasses import asdict, replace
+from dataclasses import asdict, fields, replace
 from pathlib import Path
 
 import matplotlib
@@ -80,10 +82,38 @@ MIN_AGREGACION = 0.05  # caída mínima del área (5 %) para considerar que agre
 METRICAS = ["indice_extension", "area_pigmentada_pct", "od_media_pigmento", "pigmento_total_kOD"]
 
 
-def cargar(img_dir: Path, params: Params) -> dict[str, tuple[Channels, str, str, str]]:
+# Fotos en las que el porta se movió respecto al Ringer de su larva.
+# Desplazamiento (dy, dx) = (filas, columnas) en píxeles que las lleva sobre el
+# Ringer, estimado por correlación de fase sobre los mapas de OD. Son enteros
+# para no interpolar (interpolar suaviza la imagen y bajaría la nitidez).
+# Correlación de OD con el Ringer, antes -> después: 0,01 -> 0,83 y 0,02 -> 0,79.
+DESPLAZAMIENTOS = {
+    "Control_epinef_t15": (-26, 17),
+    "Control_vehic_tf": (-22, 19),
+}
+
+
+def desplazar(ch: Channels, d: tuple[int, int]) -> Channels:
+    """Mueve todos los canales y la roi; lo que entra por el borde queda fuera de la roi."""
+    return Channels(**{f.name: ndi.shift(getattr(ch, f.name), d, order=0, cval=0)
+                       for f in fields(ch)})
+
+
+def cargar(img_dir: Path, params: Params,
+           realinear: bool = True) -> dict[str, tuple[Channels, str, str, str]]:
     """{archivo: (canales, grupo, etapa, papel)}"""
-    return {fname: (load_channels(img_dir / f"{fname}.png", params), grupo, etapa, papel)
-            for grupo, seq in SECUENCIA.items() for fname, etapa, papel in seq}
+    data = {}
+    for grupo, seq in SECUENCIA.items():
+        canales = {fname: load_channels(img_dir / f"{fname}.png", params) for fname, _, _ in seq}
+        if realinear and any(f in DESPLAZAMIENTOS for f in canales):
+            canales = {f: desplazar(ch, DESPLAZAMIENTOS[f]) if f in DESPLAZAMIENTOS else ch
+                       for f, ch in canales.items()}
+            # todas las fotos de la larva se miden en la zona común (mismo tejido)
+            comun = np.logical_and.reduce([ch.roi for ch in canales.values()])
+            canales = {f: replace(ch, roi=comun) for f, ch in canales.items()}
+        for fname, etapa, papel in seq:
+            data[fname] = (canales[fname], grupo, etapa, papel)
+    return data
 
 
 def nitidez(ch: Channels) -> float:
@@ -195,7 +225,7 @@ def fig_grupo(g: str, data: dict, masks: dict, df: pd.DataFrame, out: Path) -> N
     plt.close(fig)
 
 
-def sensibilidad(img_dir: Path) -> pd.DataFrame:
+def sensibilidad(img_dir: Path, realinear: bool = True) -> pd.DataFrame:
     """Cambio relativo de área e índice en cada paso de cada larva, para cada
     combinación de parámetros."""
     rows, cache = [], {}
@@ -205,7 +235,7 @@ def sensibilidad(img_dir: Path) -> pd.DataFrame:
         params = replace(PARAMS, channel=v["channel"], bg_order=v["bg_order"], low_thr=v["low_thr"])
         key = (v["channel"], v["bg_order"])
         if key not in cache:
-            cache[key] = cargar(img_dir, params)
+            cache[key] = cargar(img_dir, params, realinear)
         df, _ = medir(cache[key], params, v["umbral"])
         for mtr in ("area_pigmentada_pct", "indice_extension"):
             for g, seq in SECUENCIA.items():
@@ -219,10 +249,13 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("img_dir", type=Path, nargs="?", default=Path("data/p3"))
     ap.add_argument("--out", type=Path, default=Path("results/p3"))
+    ap.add_argument("--sin-realinear", action="store_true",
+                    help="no aplica DESPLAZAMIENTOS (para comprobar su efecto en el Control)")
     args = ap.parse_args()
+    realinear = not args.sin_realinear
     args.out.mkdir(parents=True, exist_ok=True)
 
-    data = cargar(args.img_dir, PARAMS)
+    data = cargar(args.img_dir, PARAMS, realinear)
     df, masks = medir(data, PARAMS, "global")
     df.to_csv(args.out / "metricas_experimento.csv", float_format="%.4f")
     al = alineamiento(data)
@@ -236,14 +269,15 @@ def main() -> None:
             figures.plot_pipeline(f, ch, masks[f], df.loc[f, "umbral_semilla"], PARAMS.low_thr,
                                   figures.od_color_limit({f: ch}), args.out / f"pipeline_{f}.png")
 
-    sens = sensibilidad(args.img_dir)
+    sens = sensibilidad(args.img_dir, realinear)
     sens.to_csv(args.out / "sensibilidad.csv", index=False, float_format="%.4f")
     tab = (sens.groupby(["metrica", "grupo", "paso"], sort=False)["cambio_rel"]
            .agg(mediana="median", minimo="min", maximo="max", frac_positivo=lambda s: (s > 0).mean()))
     tab.to_csv(args.out / "sensibilidad_resumen.csv", float_format="%.3f")
 
     (args.out / "parametros.json").write_text(json.dumps(
-        dict(asdict(PARAMS), umbral_semilla_global=float(df.umbral_semilla.iloc[0])),
+        dict(asdict(PARAMS), umbral_semilla_global=float(df.umbral_semilla.iloc[0]),
+             desplazamientos_realineado=DESPLAZAMIENTOS if realinear else {}),
         indent=2, ensure_ascii=False))
 
     pd.set_option("display.width", 220)

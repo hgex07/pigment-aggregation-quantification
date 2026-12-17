@@ -1,7 +1,7 @@
 grupo,imagen,etapa,r_OD_vs_basal
-Control,Control_epinef_t0,Epi t0,0.815
-Control,Control_epinef_t15,Epi +15,0.012
-Control,Control_vehic_tf,Vehículo tf,0.024
+Control,Control_epinef_t0,Epi t0,0.805
+Control,Control_epinef_t15,Epi +15,0.831
+Control,Control_vehic_tf,Vehículo tf,0.792
 L2,L2'_epinef_10+10,Epi 10+10,0.859
 L2,L2_forsk_+10,Forsk +10,0.800
 L3,L3_epinef_+10,Epi +10,0.624

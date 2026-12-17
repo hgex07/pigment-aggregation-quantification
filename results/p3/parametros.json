@@ -8,5 +8,15 @@
   "seed_thr": -1.0,
   "alpha_min": 200,
   "erode_px": 2,
-  "umbral_semilla_global": 0.556640625
+  "umbral_semilla_global": 0.556640625,
+  "desplazamientos_realineado": {
+    "Control_epinef_t15": [
+      -26,
+      17
+    ],
+    "Control_vehic_tf": [
+      -22,
+      19
+    ]
+  }
 }
